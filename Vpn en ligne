@@ -1,0 +1,960 @@
+from flask import Flask, request, redirect, url_for, session
+from flask import render_template_string, send_file, flash
+import sqlite3
+import os
+import uuid
+import json
+import socket
+import secrets
+import datetime
+import io
+import base64
+
+app = Flask(__name__)
+app.secret_key = os.environ.get(
+    "SECRET_KEY",
+    secrets.token_hex(32)
+)
+
+DB = os.environ.get("DATABASE_PATH", "zongo.db")
+
+# =====================================
+# CONFIGURATION
+# =====================================
+
+SRV = {
+    "host": "2n6ob.duckdns.org",
+    "port": 443,
+    "path": "/v2ray",
+    "ns": "2n6ob.duckdns.org",
+    "pub": "f80b87a6-9252-4a6d-a1f8-976af0f3b733",
+    "dns": "197.239.106.17",
+    "ssh": "2n6ob.duckdns.org",
+    "sshport": 53
+}
+
+PRIX = {
+    7: 500,
+    14: 1000,
+    30: 2000,
+    60: 3500,
+    90: 5000,
+    180: 9000,
+    365: 15000
+}
+
+PRODUITS = [
+    "V2Ray VLESS",
+    "V2Ray VMESS",
+    "V2Ray Trojan",
+    "VPS SSH",
+    "SlowDNS",
+    "SSH Tunnel",
+    "WireGuard",
+    "Autres VPN"
+]
+
+FTYPES = [
+    "V2Ray VLESS",
+    "V2Ray VMESS",
+    "V2Ray Trojan",
+    "SlowDNS",
+    "SSH",
+    "WireGuard"
+]
+
+ORANGE = [
+    "+22655648293",
+    "+22661766528"
+]
+
+MOOV = "+22650552113"
+
+WHATSAPP = [
+    "22655648292",
+    "22661766528"
+]
+
+# =====================================
+# DATABASE
+# =====================================
+
+def db():
+    con = sqlite3.connect(DB)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+def init_db():
+    con = db()
+
+    con.execute("""
+    CREATE TABLE IF NOT EXISTS clients(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        nom TEXT,
+        tel TEXT,
+        telegram TEXT
+    )
+    """)
+
+    con.execute("""
+    CREATE TABLE IF NOT EXISTS commandes(
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        client_id INTEGER,
+        produit TEXT,
+        jours INTEGER,
+        prix INTEGER,
+        moyen TEXT,
+        numero TEXT,
+        reference TEXT DEFAULT '',
+        statut TEXT DEFAULT 'Paiement en attente',
+        date TEXT
+    )
+    """)
+
+    con.commit()
+    con.close()
+
+
+init_db()
+
+# =====================================
+# OUTILS
+# =====================================
+
+def fmt(n):
+    return f"{int(n):,}".replace(",", " ") + " FCFA"
+
+
+def generer_uuid():
+    return str(uuid.uuid4())
+
+
+def random_text(n=8):
+    return secrets.token_hex(n // 2 + n % 2)[:n]
+
+
+def fin_date(jours):
+    d = datetime.date.today() + datetime.timedelta(days=jours)
+    return d.strftime("%d/%m/%Y")
+
+
+def client():
+    if "client_id" not in session:
+        return None
+
+    con = db()
+    c = con.execute(
+        "SELECT * FROM clients WHERE id=?",
+        (session["client_id"],)
+    ).fetchone()
+    con.close()
+
+    return c
+
+
+def page(titre, contenu):
+    return render_template_string("""
+    <!DOCTYPE html>
+    <html lang="fr">
+    <head>
+    <meta charset="UTF-8">
+    <meta name="viewport"
+    content="width=device-width, initial-scale=1">
+
+    <title>ZONGO VPN PRO</title>
+
+    <style>
+    *{box-sizing:border-box}
+
+    body{
+        margin:0;
+        background:#fff9db;
+        color:#111827;
+        font-family:Arial,sans-serif;
+    }
+
+    header{
+        background:#101d35;
+        color:white;
+        padding:17px;
+        font-size:21px;
+        font-weight:bold;
+        position:sticky;
+        top:0;
+    }
+
+    header span{color:#ffdf4d}
+
+    main{
+        max-width:650px;
+        margin:auto;
+        padding:15px 15px 100px;
+    }
+
+    .card{
+        background:#fff1a8;
+        border:1px solid #e6c84f;
+        border-radius:15px;
+        padding:15px;
+        margin:12px 0;
+    }
+
+    h1{font-size:23px}
+    h2{font-size:18px}
+
+    input,select,textarea{
+        width:100%;
+        padding:12px;
+        margin:7px 0;
+        border:1px solid #e6c84f;
+        border-radius:10px;
+        font-size:15px;
+    }
+
+    button,.btn{
+        display:block;
+        width:100%;
+        padding:13px;
+        margin:8px 0;
+        background:#b8860b;
+        color:white;
+        border:0;
+        border-radius:10px;
+        text-align:center;
+        text-decoration:none;
+        font-weight:bold;
+        cursor:pointer;
+    }
+
+    .secondary{
+        background:#101d35;
+    }
+
+    nav{
+        position:fixed;
+        bottom:0;
+        left:0;
+        right:0;
+        background:#ffdf4d;
+        display:flex;
+        justify-content:space-around;
+        padding:9px 2px;
+    }
+
+    nav a{
+        color:#111;
+        text-decoration:none;
+        font-size:11px;
+        text-align:center;
+    }
+
+    nav span{
+        display:block;
+        font-size:19px;
+    }
+
+    .hero{
+        background:linear-gradient(135deg,#10264a,#1268a0);
+        color:white;
+        border-radius:16px;
+        padding:20px;
+    }
+
+    .hero h1{color:#ffdf4d}
+
+    .ok{color:green}
+    .muted{color:#64748b;font-size:13px}
+
+    textarea{min-height:140px}
+
+    </style>
+    </head>
+
+    <body>
+
+    <header>
+    ⚡ <span>ZONGO VPN PRO</span>
+    <small>VPN • VPS • SSH • V2RAY</small>
+    </header>
+
+    <main>
+    <h1>{{ titre }}</h1>
+    {{ contenu|safe }}
+    </main>
+
+    <nav>
+    <a href="/"><span>🏠</span>Accueil</a>
+    <a href="/achat"><span>🛒</span>Acheter</a>
+    <a href="/files"><span>📁</span>Fichiers</a>
+    <a href="/tools"><span>🧰</span>Outils</a>
+    <a href="/commandes"><span>📋</span>Commandes</a>
+    <a href="/compte"><span>👤</span>Compte</a>
+    </nav>
+
+    </body>
+    </html>
+    """, titre=titre, contenu=contenu)
+
+
+# =====================================
+# ACCUEIL
+# =====================================
+
+@app.route("/")
+def home():
+
+    contenu = """
+    <div class="hero">
+    <h1>⚡ ZONGO VPN PRO</h1>
+    <p>Bienvenue dans votre espace VPN & VPS.</p>
+    <p>VLESS • VMESS • TROJAN • SSH • SLOWDNS</p>
+    </div>
+
+    <div class="card">
+    <h2>Bienvenue !</h2>
+    <p>Gérez vos configurations VPN.</p>
+    <a class="btn" href="/achat">🛒 Acheter VPN / VPS</a>
+    <a class="btn secondary" href="/files">📁 Mes fichiers</a>
+    <a class="btn secondary" href="/tools">🔎 IP Finder</a>
+    </div>
+    """
+
+    return page("Accueil", contenu)
+
+
+# =====================================
+# COMPTE CLIENT
+# =====================================
+
+@app.route("/compte", methods=["GET", "POST"])
+def compte():
+
+    if request.method == "POST":
+
+        nom = request.form.get("nom", "").strip()
+        tel = request.form.get("tel", "").strip()
+        telegram = request.form.get("telegram", "").strip()
+
+        if not nom or not tel:
+            return page("Compte", """
+            <div class="card">Nom et téléphone obligatoires.</div>
+            <a class="btn" href="/compte">Retour</a>
+            """)
+
+        con = db()
+
+        con.execute(
+            "INSERT INTO clients(nom,tel,telegram) VALUES(?,?,?)",
+            (nom, tel, telegram)
+        )
+
+        con.commit()
+
+        cid = con.execute(
+            "SELECT last_insert_rowid()"
+        ).fetchone()[0]
+
+        con.close()
+
+        session["client_id"] = cid
+
+        return redirect("/")
+
+    c = client()
+
+    if c:
+
+        contenu = f"""
+        <div class="card">
+        <h2>{c['nom']}</h2>
+        <p>📱 {c['tel']}</p>
+        <p>Telegram : {c['telegram']}</p>
+        <p class="ok">Compte enregistré</p>
+        </div>
+
+        <a class="btn" href="/deconnexion">Déconnexion</a>
+        """
+
+    else:
+
+        contenu = """
+        <div class="card">
+        <form method="POST">
+
+        <label>Nom complet</label>
+        <input name="nom" required>
+
+        <label>Numéro WhatsApp</label>
+        <input name="tel" required>
+
+        <label>Telegram</label>
+        <input name="telegram">
+
+        <button>Créer mon compte</button>
+        </form>
+        </div>
+        """
+
+    return page("👤 Mon compte", contenu)
+
+
+@app.route("/deconnexion")
+def deconnexion():
+    session.clear()
+    return redirect("/")
+
+
+# =====================================
+# BOUTIQUE
+# =====================================
+
+@app.route("/achat", methods=["GET", "POST"])
+def achat():
+
+    c = client()
+
+    if not c:
+        return page("Boutique", """
+        <div class="card">Crée ton compte avant de commander.</div>
+        <a class="btn" href="/compte">Créer mon compte</a>
+        """)
+
+    if request.method == "POST":
+
+        produit = request.form.get("produit")
+        jours = request.form.get("jours")
+
+        if produit not in PRODUITS or not jours:
+            return redirect("/achat")
+
+        jours = int(jours)
+
+        if jours not in PRIX:
+            return redirect("/achat")
+
+        session["produit"] = produit
+        session["jours"] = jours
+
+        return redirect("/paiement")
+
+    contenu = """
+    <div class="card">
+    <form method="POST">
+
+    <label>Choisir un service</label>
+
+    <select name="produit">
+    """
+
+    for p in PRODUITS:
+        contenu += f'<option value="{p}">{p}</option>'
+
+    contenu += """
+    </select>
+
+    <label>Durée</label>
+
+    <select name="jours">
+    """
+
+    for j, prix in PRIX.items():
+        contenu += f'<option value="{j}">{j} jours - {fmt(prix)}</option>'
+
+    contenu += """
+    </select>
+
+    <button>Continuer vers paiement</button>
+    </form>
+    </div>
+    """
+
+    return page("🛒 Boutique", contenu)
+
+
+# =====================================
+# PAIEMENT
+# =====================================
+
+@app.route("/paiement")
+def paiement():
+
+    if not client():
+        return redirect("/compte")
+
+    produit = session.get("produit")
+    jours = session.get("jours")
+
+    if produit not in PRODUITS or jours not in PRIX:
+        return redirect("/achat")
+
+    contenu = f"""
+    <div class="card">
+    Produit : {produit}<br>
+    Durée : {jours} jours<br>
+    Montant : <b>{fmt(PRIX[jours])}</b>
+    </div>
+
+    <form method="POST" action="/commander">
+
+    <button name="moyen" value="orange">
+    🟠 Orange Money
+    </button>
+
+    <button name="moyen" value="moov">
+    🔵 Moov Money
+    </button>
+
+    </form>
+    """
+
+    return page("💳 Paiement", contenu)
+
+
+@app.route("/commander", methods=["POST"])
+def commander():
+
+    c = client()
+
+    if not c:
+        return redirect("/compte")
+
+    produit = session.get("produit")
+    jours = session.get("jours")
+    moyen = request.form.get("moyen")
+
+    if produit not in PRODUITS or jours not in PRIX:
+        return redirect("/achat")
+
+    if moyen not in ["orange", "moov"]:
+        return redirect("/paiement")
+
+    if moyen == "orange":
+
+        index = 0
+
+        con = db()
+        dernier = con.execute("""
+        SELECT COUNT(*) FROM commandes
+        WHERE moyen='Orange Money'
+        """).fetchone()[0]
+
+        index = dernier % 2
+        numero = ORANGE[index]
+
+        con.close()
+
+    else:
+        numero = MOOV
+
+    prix = PRIX[jours]
+
+    con = db()
+
+    con.execute("""
+    INSERT INTO commandes(
+        client_id,produit,jours,prix,moyen,numero,date
+    )
+    VALUES(?,?,?,?,?,?,?)
+    """, (
+        c["id"],
+        produit,
+        jours,
+        prix,
+        "Orange Money" if moyen == "orange" else "Moov Money",
+        numero,
+        datetime.datetime.now().isoformat()
+    ))
+
+    con.commit()
+
+    oid = con.execute(
+        "SELECT last_insert_rowid()"
+    ).fetchone()[0]
+
+    con.close()
+
+    session.pop("produit", None)
+    session.pop("jours", None)
+
+    return redirect(f"/preuve/{oid}")
+
+
+# =====================================
+# PREUVE DE PAIEMENT
+# =====================================
+
+@app.route("/preuve/<int:oid>", methods=["GET", "POST"])
+def preuve(oid):
+
+    c = client()
+
+    if not c:
+        return redirect("/compte")
+
+    con = db()
+
+    o = con.execute("""
+    SELECT * FROM commandes
+    WHERE id=? AND client_id=?
+    """, (oid, c["id"])).fetchone()
+
+    con.close()
+
+    if not o:
+        return page("Erreur", "Commande introuvable.")
+
+    if request.method == "POST":
+
+        reference = request.form.get("reference", "").strip()
+
+        con = db()
+
+        con.execute("""
+        UPDATE commandes
+        SET reference=?, statut=?
+        WHERE id=? AND client_id=?
+        """, (
+            reference,
+            "Preuve à vérifier",
+            oid,
+            c["id"]
+        ))
+
+        con.commit()
+        con.close()
+
+        message = (
+            f"Bonjour ZONGO VPN PRO\n"
+            f"Commande #{oid}\n"
+            f"Client : {c['nom']}\n"
+            f"Téléphone : {c['tel']}\n"
+            f"Produit : {o['produit']}\n"
+            f"Durée : {o['jours']} jours\n"
+            f"Montant : {fmt(o['prix'])}\n"
+            f"Référence : {reference}"
+        )
+
+        link = (
+            "https://wa.me/" + WHATSAPP[0]
+            + "?text=" + __import__("urllib.parse").parse.quote(message)
+        )
+
+        return page("Preuve enregistrée", f"""
+        <div class="card">
+        Commande envoyée pour vérification.
+        <p>La capture doit être jointe manuellement dans WhatsApp.</p>
+        </div>
+        <a class="btn" href="{link}" target="_blank">
+        Envoyer sur WhatsApp
+        </a>
+        """)
+
+    code = ""
+
+    if o["moyen"] == "Orange Money":
+        n = o["numero"].replace("+226", "")
+        code = f"*144*2*1*{n}*{o['prix']}#"
+    else:
+        code = f"*555*2*1*50552113*{o['prix']}#"
+
+    contenu = f"""
+    <div class="card">
+    Commande #{oid}<br>
+    Produit : {o['produit']}<br>
+    Durée : {o['jours']} jours<br>
+    Montant : {fmt(o['prix'])}<br>
+    Moyen : {o['moyen']}<br>
+
+    <h2>{o['numero']}</h2>
+
+    <h3>{code}</h3>
+    </div>
+
+    <form method="POST">
+    <label>Référence de transfert</label>
+    <input name="reference">
+
+    <button>Confirmer mon transfert</button>
+    </form>
+    """
+
+    return page("Paiement", contenu)
+
+
+# =====================================
+# COMMANDES
+# =====================================
+
+@app.route("/commandes")
+def commandes():
+
+    c = client()
+
+    if not c:
+        return redirect("/compte")
+
+    con = db()
+
+    commandes = con.execute("""
+    SELECT * FROM commandes
+    WHERE client_id=?
+    ORDER BY id DESC
+    """, (c["id"],)).fetchall()
+
+    con.close()
+
+    contenu = ""
+
+    if not commandes:
+        contenu = '<div class="card">Aucune commande.</div>'
+
+    for o in commandes:
+
+        contenu += f"""
+        <div class="card">
+        <h2>Commande #{o['id']}</h2>
+        Produit : {o['produit']}<br>
+        Durée : {o['jours']} jours<br>
+        Prix : {fmt(o['prix'])}<br>
+        Statut : {o['statut']}<br>
+        <a class="btn" href="/preuve/{o['id']}">
+        Voir le paiement
+        </a>
+        </div>
+        """
+
+    return page("📋 Mes commandes", contenu)
+
+
+# =====================================
+# GENERATEUR VPN
+# =====================================
+
+def base_v2ray(proto, settings):
+
+    return json.dumps({
+        "log": {"loglevel": "warning"},
+        "inbounds": [{
+            "port": 10808,
+            "listen": "127.0.0.1",
+            "protocol": "socks",
+            "settings": {"udp": True}
+        }],
+        "outbounds": [{
+            "protocol": proto,
+            "settings": settings,
+            "streamSettings": {
+                "network": "ws",
+                "security": "tls",
+                "wsSettings": {
+                    "path": SRV["path"],
+                    "headers": {"Host": SRV["host"]}
+                },
+                "tlsSettings": {
+                    "serverName": SRV["host"]
+                }
+            }
+        }]
+    }, indent=2)
+
+
+def make_file(type_, jours):
+
+    ident = random_text(5)
+    nom = "ZONGO-" + ident
+    fin = fin_date(jours)
+
+    if type_ == "V2Ray VLESS":
+
+        uid = generer_uuid()
+
+        content = base_v2ray("vless", {
+            "vnext": [{
+                "address": SRV["host"],
+                "port": SRV["port"],
+                "users": [{
+                    "id": uid,
+                    "encryption": "none"
+                }]
+            }]
+        })
+
+        link = (
+            f"vless://{uid}@{SRV['host']}:{SRV['port']}"
+            f"?type=ws&security=tls"
+            f"&path=%2Fv2ray&host={SRV['host']}"
+            f"&sni={SRV['host']}#{nom}"
+        )
+
+        filename = f"zongo-vless-{ident}.json"
+
+    elif type_ == "V2Ray VMESS":
+
+        uid = generer_uuid()
+
+        content = base_v2ray("vmess", {
+            "vnext": [{
+                "address": SRV["host"],
+                "port": SRV["port"],
+                "users": [{
+                    "id": uid,
+                    "alterId": 0,
+                    "security": "auto"
+                }]
+            }]
+        })
+
+        vmess = {
+            "v": "2",
+            "ps": nom,
+            "add": SRV["host"],
+            "port": str(SRV["port"]),
+            "id": uid,
+            "aid": "0",
+            "net": "ws",
+            "type": "none",
+            "host": SRV["host"],
+            "path": SRV["path"],
+            "tls": "tls"
+        }
+
+        link = "vmess://" + base64.b64encode(
+            json.dumps(vmess).encode()
+        ).decode()
+
+        filename = f"zongo-vmess-{ident}.json"
+
+    elif type_ == "V2Ray Trojan":
+
+        pw = secrets.token_urlsafe(16)
+
+        content = base_v2ray("trojan", {
+            "servers": [{
+                "address": SRV["host"],
+                "port": SRV["port"],
+                "password": pw
+            }]
+        })
+
+        link = (
+            f"trojan://{pw}@{SRV['host']}:{SRV['port']}"
+            f"?security=tls&type=ws&path=%2Fv2ray"
+            f"&sni={SRV['host']}#{nom}"
+        )
+
+        filename = f"zongo-trojan-{ident}.json"
+
+    elif type_ == "SlowDNS":
+
+        content = (
+            "ZONGO VPN PRO - SLOWDNS\n"
+            f"NameServer : {SRV['ns']}\n"
+            f"Clé publique : {SRV['pub']}\n"
+            f"DNS : {SRV['dns']}\n"
+            f"SSH Host : {SRV['ssh']}\n"
+            f"SSH Port : {SRV['sshport']}\n"
+            "Utilisateur : A_CREER_SUR_SERVEUR\n"
+            "Mot de passe : A_DEFINIR_SUR_SERVEUR\n"
+            f"Expire le : {fin}\n"
+        )
+
+        link = ""
+        filename = f"zongo-slowdns-{ident}.txt"
+
+    elif type_ == "SSH":
+
+        content = (
+            "ZONGO VPN PRO - SSH\n"
+            f"Host : {SRV['ssh']}\n"
+            f"Port : {SRV['sshport']}\n"
+            "Utilisateur : A_CREER_SUR_SERVEUR\n"
+            "Mot de passe : A_DEFINIR_SUR_SERVEUR\n"
+            f"Expire le : {fin}\n"
+        )
+
+        link = ""
+        filename = f"zongo-ssh-{ident}.txt"
+
+    else:
+
+        content = (
+            "# ZONGO VPN PRO - WireGuard\n"
+            "[Interface]\n"
+            "PrivateKey = A_GENERER_SUR_SERVEUR\n"
+            "Address = 10.0.0.2/32\n"
+            f"DNS = {SRV['dns']}\n\n"
+            "[Peer]\n"
+            "PublicKey = CLE_PUBLIQUE_SERVEUR\n"
+            f"Endpoint = {SRV['host']}:{SRV['port']}\n"
+            "AllowedIPs = 0.0.0.0/0, ::/0\n"
+            "PersistentKeepalive = 25\n"
+        )
+
+        link = ""
+        filename = f"zongo-wireguard-{ident}.conf"
+
+    return filename, content, link
+
+
+@app.route("/files", methods=["GET", "POST"])
+def files():
+
+    if request.method == "POST":
+
+        type_ = request.form.get("type")
+        jours = request.form.get("jours", "7")
+
+        if type_ not in FTYPES or not jours.isdigit():
+            return redirect("/files")
+
+        jours = int(jours)
+
+        if jours not in PRIX:
+            return redirect("/files")
+
+        filename, content, link = make_file(type_, jours)
+
+        session["generated"] = {
+            "filename": filename,
+            "content": content,
+            "link": link
+        }
+
+        return redirect("/files")
+
+    contenu = """
+    <div class="card">
+
+    <form method="POST">
+
+    <label>Type de configuration</label>
+    <select name="type">
+    """
+
+    for t in FTYPES:
+        contenu += f'<option>{t}</option>'
+
+    contenu += """
+    </select>
+
+    <label>Durée</label>
+    <select name="jours">
+    """
+
+    for j in PRIX:
+        contenu += f'<option value="{j}">{j} jours</option>'
+
+    contenu += """
+    </select>
+
+    <button>⚙️ Générer configuration</button>
+    </form>
+    </div>
+    """
+
+    generated = session.get("generated")
+
+    if generated:
+
+        c
